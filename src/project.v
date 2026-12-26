@@ -16,16 +16,6 @@ module tt_um_example (
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  // All output pins must be assigned. If not used, assign to 0.
-  assign uo_out[7:2] = 6'b0;
-  assign uio_out     = 8'b0;
-  assign uio_oe      = 8'b0;
-
-  uart_tx uut(clk, rst_n, ui_in, uio_in[0], uo_out[0], uo_out[1]);
-
-  // List all unused inputs to prevent warnings
-
-
-  wire _unused = &{ena, uio_in[7:1], 1'b0};
+  protocol_engine uut(ui_in,uo_out,uio_in,uio_out,uio_oe,ena,clk,rst_n);
 
 endmodule

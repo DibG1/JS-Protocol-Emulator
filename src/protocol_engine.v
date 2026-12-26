@@ -12,7 +12,7 @@ module protocol_engine (
 );
 
     // Architectural registers
-    reg [8:0] pc;
+    reg [9:0] pc;
     reg [7:0] write_reg;
     reg [7:0] read_reg;
     reg [7:0] dir_reg;
@@ -24,7 +24,9 @@ module protocol_engine (
     wire [16:0] instruction;
     wire [3:0]  opcode;
     wire [12:0] operand;
-    reg [8:0] next_pc;
+    wire [1:0] host_state;
+    wire [5:0] data_in;
+    reg [9:0] next_pc;
     reg [1:0] next_status;
     reg [7:0] next_write_reg;
     reg [7:0] next_dir_reg;
@@ -32,7 +34,22 @@ module protocol_engine (
     reg [2:0] bit_idx;
     reg [12:0] next_wait_buffer;
 
+    //Loader Registers
+    reg [1:0] chunk_counter;
+    reg [16:0] assembly_reg;
+    reg [8:0] write_addr;
+    reg [9:0] instruction_count;
+    reg done_reg;
+    reg error_reg;
+    reg mem_write_en;
 
+    // Loader next-state signals
+    reg [1:0] next_chunk_counter;
+    reg [16:0] next_assembly_reg;
+    reg [8:0] next_write_addr;
+    reg [9:0] next_instruction_count;
+    reg next_done_reg;
+    reg next_error_reg;
 
     // Execution state encodings
     localparam [1:0] IDLE = 2'b00;
@@ -49,18 +66,31 @@ module protocol_engine (
     localparam [3:0] BRANCH = 4'b0101;
     localparam [3:0] DIR = 4'b0110;
 
+    //HOST commands
+    localparam [1:0] HOST_IDLE = 2'b00;
+    localparam [1:0] HOST_START = 2'b01;
+    localparam [1:0] HOST_LOAD = 2'b10;
+    localparam [1:0] HOST_STOP = 2'b11;
+
+
 
     // Sequential logic
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             // Reset architectural registers
-            pc          <= 9'd0;
+            pc          <= 10'd0;
             write_reg   <= 8'd0;
             read_reg    <= 8'd0;
             dir_reg     <= 8'd0;
             wait_buffer <= 13'd0;
             status_reg  <= IDLE;
             // The loader must supply a valid program before execution.
+            chunk_counter <= 0;
+            assembly_reg <= 0;
+            write_addr <= 0;
+            instruction_count <= 0;
+            done_reg <= 0;
+            error_reg <= 0;
         end
         else begin
             pc <= next_pc;
@@ -69,6 +99,14 @@ module protocol_engine (
             write_reg <= next_write_reg;
             read_reg <= next_read_reg;
             wait_buffer <= next_wait_buffer;
+            chunk_counter <= next_chunk_counter;
+            assembly_reg <= next_assembly_reg;
+            write_addr <= next_write_addr;
+            instruction_count <= next_instruction_count;
+            done_reg <= next_done_reg;
+            error_reg <= next_error_reg;
+            if (mem_write_en)
+                instruction_mem[write_addr] <= next_assembly_reg;
         end
     end
 
@@ -82,10 +120,75 @@ module protocol_engine (
     next_read_reg = read_reg;
     bit_idx = 0;
     next_wait_buffer = wait_buffer;
-
+    next_chunk_counter = chunk_counter;
+    next_assembly_reg = assembly_reg;
+    next_write_addr = write_addr;
+    next_instruction_count = instruction_count;
+    next_done_reg = done_reg;
+    next_error_reg = error_reg;
+    mem_write_en = 0;
     // Implement opcode-dependent logic here
-        if(status_reg == RUNNING && wait_buffer!=0) begin
+        if(host_state == HOST_IDLE) begin 
+            next_done_reg = 0;
+            if(status_reg == LOADING) next_error_reg = 0;
+        end
+        if (ena == 0) begin
+            next_status = IDLE;
+            next_dir_reg = 0;
+            next_instruction_count = 0;
+            next_done_reg = 0;
+            next_error_reg = 0;
+        end
+        else if(host_state == HOST_START && done_reg==0 && status_reg!=LOADING) begin 
+            next_status = LOADING; //if host initiates start signal when asic is idle, running, or halted, done=0 means ready to accept
+            next_done_reg = 1; //acknowledge sent to host from asic
+            next_chunk_counter = 0;
+            next_assembly_reg = 0;
+            next_write_addr = 0;
+            next_instruction_count = 0;
+            next_wait_buffer = 0;
+            next_dir_reg = 0;
+            next_error_reg = 0;
+        end
+        else if(host_state == HOST_LOAD && done_reg==0 && status_reg == LOADING) begin 
+            //implement loading
+            if(instruction_count == 512) next_error_reg = 1; //overflow
+            else begin
+                if(chunk_counter==0) begin
+                    next_assembly_reg[5:0] = data_in;
+                    next_chunk_counter = next_chunk_counter + 1;
+                    next_done_reg = 1;
+                end
+                else if(chunk_counter==1) begin
+                    next_assembly_reg[11:6] = data_in;
+                    next_chunk_counter = next_chunk_counter + 1;
+                    next_done_reg = 1;
+                end
+                else if(chunk_counter==2) begin
+                    next_assembly_reg[16:12] = data_in[4:0];
+                    mem_write_en = 1; //write to memory
+                    next_chunk_counter = 0;
+                    next_write_addr = next_write_addr + 1;
+                    next_instruction_count = next_instruction_count + 1;
+                    next_done_reg = 1;
+                end
+            end
+        end
+        else if(host_state == HOST_STOP && done_reg == 0 && status_reg == LOADING) begin
+            if(instruction_count > 0 && chunk_counter == 0) begin
+                next_status = RUNNING;
+                next_pc = 0;
+                next_done_reg = 1;
+            end
+            else next_error_reg = 1;
+        end
+        else if(status_reg == RUNNING && wait_buffer!=0) begin
             next_wait_buffer = wait_buffer - 1;
+        end
+        else if(status_reg == RUNNING && pc >= instruction_count) begin
+            next_status = HALTED;
+            next_error_reg = 1;
+            next_dir_reg = 0;
         end
         else if(status_reg == RUNNING) begin
             case(opcode) 
@@ -127,12 +230,19 @@ module protocol_engine (
 
     assign uio_out = write_reg;
     assign uio_oe = dir_reg;
-    assign uo_out = 8'd0;
+    //assign uo_out = 8'd0;
 
     //instruction fetch
-    assign instruction = instruction_mem[pc];
+    assign instruction = instruction_mem[pc[8:0]];
     assign opcode = instruction[16:13];
     assign operand = instruction[12:0];
 
+    //output from host
+    assign host_state = ui_in[7:6];
+    assign data_in = ui_in[5:0];
+
+    assign uo_out[0] = done_reg;
+    assign uo_out[1] = error_reg;
+    assign uo_out[7:2] = 6'd0;
 
 endmodule
