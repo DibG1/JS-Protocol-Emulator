@@ -12,12 +12,13 @@ module protocol_engine (
 );
 
     // Architectural registers
-    reg [9:0] pc;
+    // Keep bit 8 so advancing past address 255 faults instead of wrapping.
+    reg [8:0] pc;
     reg [7:0] write_reg;
     reg [7:0] read_reg;
     reg [7:0] dir_reg;
     reg [12:0] wait_buffer;
-    reg [16:0] instruction_mem [511:0];
+    reg [16:0] instruction_mem [255:0];
     reg [1:0] status_reg;
 
     // Declare combinational signals
@@ -26,7 +27,7 @@ module protocol_engine (
     wire [12:0] operand;
     wire [1:0] host_state;
     wire [5:0] data_in;
-    reg [9:0] next_pc;
+    reg [8:0] next_pc;
     reg [1:0] next_status;
     reg [7:0] next_write_reg;
     reg [7:0] next_dir_reg;
@@ -37,8 +38,8 @@ module protocol_engine (
     //Loader Registers
     reg [1:0] chunk_counter;
     reg [16:0] assembly_reg;
-    reg [8:0] write_addr;
-    reg [9:0] instruction_count;
+    reg [7:0] write_addr;
+    reg [8:0] instruction_count;
     reg done_reg;
     reg error_reg;
     reg mem_write_en;
@@ -46,8 +47,8 @@ module protocol_engine (
     // Loader next-state signals
     reg [1:0] next_chunk_counter;
     reg [16:0] next_assembly_reg;
-    reg [8:0] next_write_addr;
-    reg [9:0] next_instruction_count;
+    reg [7:0] next_write_addr;
+    reg [8:0] next_instruction_count;
     reg next_done_reg;
     reg next_error_reg;
 
@@ -78,7 +79,7 @@ module protocol_engine (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             // Reset architectural registers
-            pc          <= 10'd0;
+            pc          <= 9'd0;
             write_reg   <= 8'd0;
             read_reg    <= 8'd0;
             dir_reg     <= 8'd0;
@@ -152,7 +153,7 @@ module protocol_engine (
         end
         else if(host_state == HOST_LOAD && done_reg==0 && status_reg == LOADING) begin 
             //implement loading
-            if(instruction_count == 512) next_error_reg = 1; //overflow
+            if(instruction_count >= 9'd256) next_error_reg = 1; //overflow
             else begin
                 if(chunk_counter==0) begin
                     next_assembly_reg[5:0] = data_in;
@@ -193,7 +194,12 @@ module protocol_engine (
         else if(status_reg == RUNNING) begin
             case(opcode) 
                 JUMP: begin
-                    next_pc = operand[8:0];
+                    if(operand[12:9] != 0 ) begin
+                        next_status = HALTED;
+                        next_error_reg = 1;
+                        next_dir_reg = 0;
+                    end
+                    else next_pc = operand[8:0];
                 end
                 HALT: begin
                     next_status = HALTED;
@@ -220,7 +226,9 @@ module protocol_engine (
                     next_pc = pc + 1;
                 end
                 default: begin
-                    next_pc = pc + 1;
+                    next_status = HALTED;
+                    next_error_reg = 1;
+                    next_dir_reg = 0;
                 end
             endcase
         end
@@ -233,7 +241,7 @@ module protocol_engine (
     //assign uo_out = 8'd0;
 
     //instruction fetch
-    assign instruction = instruction_mem[pc[8:0]];
+    assign instruction = instruction_mem[pc[7:0]];
     assign opcode = instruction[16:13];
     assign operand = instruction[12:0];
 
